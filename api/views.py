@@ -1,5 +1,5 @@
 import json
-import traceback
+import logging
 from pathlib import Path
 
 from django.contrib.auth import authenticate
@@ -15,6 +15,8 @@ from rest_framework import status
 from .gemini_client import get_gemini_response
 from .jenjo_prompt import get_system_prompt
 from .models import Conversation, Message
+
+logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------------------- #
@@ -115,16 +117,21 @@ def chat(request):
         system_prompt = get_system_prompt(message)
         reply = get_gemini_response(system_prompt, history, message)
     except Exception as e:
-        tb = traceback.format_exc()
-        print("CHAT ERROR:\n", tb)
+        # Provider errors can name keys, accounts and file paths: they go to the
+        # server log, never to the browser.
         msg = str(e)
         if '429' in msg or 'RESOURCE_EXHAUSTED' in msg or 'quota' in msg.lower():
+            logger.warning('Chat rate limited: %s', msg)
             return Response(
-                {'error': "I'm getting too many requests right now (Gemini free-tier limit). "
+                {'error': "I'm getting too many questions right now. "
                           "Please wait about a minute and try again."},
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
-        return Response({'error': str(e), 'detail': tb}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        logger.exception('Chat failed')
+        return Response(
+            {'error': "I couldn't answer that just now. Please try again in a moment."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
     # Persist the turn only after a successful reply, so a failed request leaves
     # no orphaned user message and a retry stays clean.
